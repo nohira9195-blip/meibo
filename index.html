@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>名簿チェックアプリ</title>
+  <!-- Excel/CSV解析用ライブラリ -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      margin: 0;
+      padding: 16px;
+      background-color: #f5f7fa;
+      color: #333333;
+    }
+    header {
+      background-color: #ffffff;
+      padding: 16px 20px;
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0 0 12px 0;
+      font-size: 1.4rem;
+      color: #1a252c;
+    }
+    .control-panel {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+    .file-upload-btn {
+      position: relative;
+      display: inline-block;
+      background-color: #2b5797;
+      color: #ffffff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-weight: bold;
+      font-size: 0.9rem;
+      cursor: pointer;
+      box-shadow: 0 2px 4px rgba(43,87,151,0.2);
+    }
+    .file-upload-btn input[type="file"] {
+      position: absolute;
+      left: 0;
+      top: 0;
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+    .filter-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    select {
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background-color: #ffffff;
+      font-size: 0.95rem;
+      color: #334155;
+      outline: none;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+    }
+    .btn {
+      padding: 10px 16px;
+      font-size: 0.9rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+    .btn:active {
+      transform: scale(0.98);
+    }
+    .btn-reset {
+      background-color: #ef4444;
+      color: #ffffff;
+      box-shadow: 0 2px 4px rgba(239,68,68,0.2);
+      margin-left: auto;
+    }
+    .btn-reset:hover {
+      background-color: #dc2626;
+    }
+    .stats {
+      font-size: 0.85rem;
+      color: #64748b;
+      margin-top: 8px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background-color: #ffffff;
+      border: 2px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 14px 10px;
+      text-align: center;
+      user-select: none;
+      cursor: pointer;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      min-height: 80px;
+    }
+    .card:active {
+      transform: scale(0.96);
+    }
+    .card.active {
+      background-color: #22c55e;
+      border-color: #16a34a;
+      color: #ffffff;
+      box-shadow: 0 3px 8px rgba(34,197,94,0.3);
+    }
+    .card .info {
+      font-size: 0.75rem;
+      color: #64748b;
+      margin-bottom: 4px;
+      font-weight: 500;
+    }
+    .card.active .info {
+      color: #f0fdf4;
+    }
+    .card .name {
+      font-size: 1.05rem;
+      font-weight: bold;
+      word-break: break-all;
+    }
+    .empty-state {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 40px 20px;
+      color: #94a3b8;
+      background-color: #ffffff;
+      border-radius: 12px;
+      border: 2px dashed #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>名簿チェックアプリ</h1>
+    <div class="control-panel">
+      <label class="file-upload-btn">
+        📄 ファイルを選択 (CSV / Excel)
+        <input type="file" id="fileInput" accept=".csv, .xlsx, .xls" />
+      </label>
+
+      <div class="filter-group">
+        <select id="classFilter" onchange="filterStudents()">
+          <option value="ALL">すべてのクラス</option>
+        </select>
+      </div>
+
+      <button class="btn btn-reset" onclick="resetCurrentFilter()">選択解除（一括リセット）</button>
+    </div>
+    <div id="stats" class="stats">名簿データを読み込んでください</div>
+  </header>
+
+  <main>
+    <div id="studentGrid" class="grid">
+      <div class="empty-state">
+        CSVまたはExcelファイルを読み込むと名簿が表示されます。<br>
+        列名に「クラス」「番号」「氏名」を含めてください。
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const STORAGE_KEY_DATA = 'meibo_app_students';
+    const STORAGE_KEY_CHECKED = 'meibo_app_checked_ids';
+
+    let students = [];
+    let checkedIds = new Set();
+
+    // 初期化処理（ローカルストレージからの読み込み）
+    window.addEventListener('DOMContentLoaded', () => {
+      loadFromLocalStorage();
+    });
+
+    // ファイル読み込み処理
+    document.getElementById('fileInput').addEventListener('change', function(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        try {
+          const data = new Uint8Array(evt.target.result);
+          const workbook = XLSX.read(data, { type: 'array' });
+          const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+          const jsonData = XLSX.utils.sheet_to_json(firstSheet);
+
+          if (jsonData.length === 0) {
+            alert('データが含まれていません。');
+            return;
+          }
+
+          // データ構造の標準化（各種列名の表記ゆれに対応）
+          students = jsonData.map((item, idx) => {
+            const getValue = (keys) => {
+              for (const key of Object.keys(item)) {
+                const cleanKey = key.trim().toLowerCase();
+                if (keys.some(k => cleanKey === k.toLowerCase())) {
+                  return String(item[key]).trim();
+                }
+              }
+              return '';
+            };
+
+            const className = getValue(['クラス', '組', '学級', 'class']) || '未設定';
+            const number = getValue(['番号', '出席番号', '生徒番号', '学籍番号', 'no', 'no.', 'num', 'number']);
+            const name = getValue(['氏名', '名前', '生徒氏名', '生徒名', 'name', 'fullname']);
+
+            const id = `${className}_${number}_${name}_${idx}`;
+            return { id, className, number, name: name || '無名' };
+          });
+
+          // ストレージ保存とリセット
+          checkedIds.clear();
+          saveToLocalStorage();
+          setupClassFilter();
+          renderGrid();
+        } catch (err) {
+          alert('ファイルの解析に失敗しました。フォーマットを確認してください。');
+          console.error(err);
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    });
+
+    // クラスフィルターの動的生成（自然順ソート）
+    function setupClassFilter() {
+      const filterSelect = document.getElementById('classFilter');
+      filterSelect.innerHTML = '<option value="ALL">すべてのクラス</option>';
+
+      // 自然順ソート（1組, 2組 ... 10組, 11組の順に並ぶように設定）
+      const classes = [...new Set(students.map(s => s.className))].sort((a, b) => 
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+      );
+
+      classes.forEach(c => {
+        const option = document.createElement('option');
+        option.value = c;
+        option.textContent = c;
+        filterSelect.appendChild(option);
+      });
+    }
+
+    // 表示のフィルタリングと描画
+    function filterStudents() {
+      renderGrid();
+    }
+
+    // グリッド画面の再描画
+    function renderGrid() {
+      const grid = document.getElementById('studentGrid');
+      const selectedClass = document.getElementById('classFilter').value;
+
+      grid.innerHTML = '';
+
+      const filtered = students.filter(s => selectedClass === 'ALL' || s.className === selectedClass);
+
+      if (filtered.length === 0 && students.length > 0) {
+        grid.innerHTML = '<div class="empty-state">該当する生徒がいません。</div>';
+        updateStats(0, 0);
+        return;
+      }
+
+      if (students.length === 0) {
+        grid.innerHTML = '<div class="empty-state">CSVまたはExcelファイルを読み込むと名簿が表示されます。<br>列名に「クラス」「番号」「氏名」を含めてください。</div>';
+        updateStats(0, 0);
+        return;
+      }
+
+      let checkedCount = 0;
+
+      filtered.forEach(s => {
+        const isChecked = checkedIds.has(s.id);
+        if (isChecked) checkedCount++;
+
+        const card = document.createElement('div');
+        card.className = `card ${isChecked ? 'active' : ''}`;
+        
+        const numText = s.number ? `${s.number}番` : '';
+        card.innerHTML = `
+          <div class="info">${s.className} ${numText}</div>
+          <div class="name">${s.name}</div>
+        `;
+
+        // タップ時の切り替え
+        card.onclick = () => {
+          if (checkedIds.has(s.id)) {
+            checkedIds.delete(s.id);
+            card.classList.remove('active');
+          } else {
+            checkedIds.add(s.id);
+            card.classList.add('active');
+          }
+          saveCheckedStateToLocalStorage();
+          updateStats(filtered.length, getFilteredCheckedCount(filtered));
+        };
+
+        grid.appendChild(card);
+      });
+
+      updateStats(filtered.length, checkedCount);
+    }
+
+    function getFilteredCheckedCount(filteredList) {
+      return filteredList.filter(s => checkedIds.has(s.id)).length;
+    }
+
+    function updateStats(total, checked) {
+      const statsEl = document.getElementById('stats');
+      if (students.length === 0) {
+        statsEl.textContent = '名簿データを読み込んでください';
+      } else {
+        const pct = total > 0 ? Math.round((checked / total) * 100) : 0;
+        statsEl.textContent = `表示中: ${total}名 | チェック済み: ${checked}名 (${pct}%)`;
+      }
+    }
+
+    // 一括リセット（現在表示中のクラスのみ対象、または全体）
+    function resetCurrentFilter() {
+      const selectedClass = document.getElementById('classFilter').value;
+      if (checkedIds.size === 0) return;
+
+      if (confirm(selectedClass === 'ALL' ? 'すべてのチェックをリセットしますか？' : `${selectedClass} のチェックをリセットしますか？`)) {
+        if (selectedClass === 'ALL') {
+          checkedIds.clear();
+        } else {
+          students.filter(s => s.className === selectedClass).forEach(s => checkedIds.delete(s.id));
+        }
+        saveCheckedStateToLocalStorage();
+        renderGrid();
+      }
+    }
+
+    // ローカルストレージ保存・読み込み機能
+    function saveToLocalStorage() {
+      localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(students));
+      saveCheckedStateToLocalStorage();
+    }
+
+    function saveCheckedStateToLocalStorage() {
+      localStorage.setItem(STORAGE_KEY_CHECKED, JSON.stringify(Array.from(checkedIds)));
+    }
+
+    function loadFromLocalStorage() {
+      const savedData = localStorage.getItem(STORAGE_KEY_DATA);
+      const savedChecked = localStorage.getItem(STORAGE_KEY_CHECKED);
+
+      if (savedData) {
+        try {
+          students = JSON.parse(savedData);
+          if (savedChecked) {
+            checkedIds = new Set(JSON.parse(savedChecked));
+          }
+          setupClassFilter();
+          renderGrid();
+        } catch (e) {
+          console.error('保存データの読み込みエラー', e);
+        }
+      }
+    }
+  </script>
+</body>
+</html>
